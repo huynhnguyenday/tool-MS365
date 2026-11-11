@@ -19,6 +19,13 @@ $script:GraphScopes = @(
     'User-PasswordProfile.ReadWrite.All'
 )
 
+function ConvertTo-SearchText {
+    param([AllowNull()][string]$Value)
+    $text = $Value.ToLowerInvariant().Normalize([Text.NormalizationForm]::FormD)
+    $text = [regex]::Replace($text, '\p{M}', '').Replace([string][char]0x0111, 'd')
+    return [regex]::Replace($text, '[^\p{L}\p{N}]', '')
+}
+
 function Send-JsonResponse {
     param(
         [Parameter(Mandatory = $true)]$Context,
@@ -535,30 +542,18 @@ try {
             }
 
             if ($path -eq '/api/users' -and $method -eq 'GET') {
-                $query = [string]$request.QueryString['q']
+                $query = ConvertTo-SearchText ([string]$request.QueryString['q'])
                 if ($query.Length -lt 2) {
                     Send-JsonResponse -Context $context -Value @{ users = @() }
                     continue
                 }
-
-                $escaped = $query.Replace("'", "''")
-                if ($query.Contains('@')) {
-                    $filter = "userPrincipalName eq '$escaped' or mail eq '$escaped'"
-                    $encodedFilter = [uri]::EscapeDataString($filter)
-                    $usersUri = "https://graph.microsoft.com/v1.0/users?`$filter=$encodedFilter&`$select=id,displayName,mail,userPrincipalName&`$top=15"
-                    $users = @(Get-GraphPages -Uri $usersUri)
-                }
-                else {
-                    $nameFilter = [uri]::EscapeDataString("startswith(displayName,'$escaped')")
-                    $upnFilter = [uri]::EscapeDataString("startswith(userPrincipalName,'$escaped')")
-                    $mailFilter = [uri]::EscapeDataString("startswith(mail,'$escaped')")
-                    $users = @()
-                    foreach ($filter in @($nameFilter, $upnFilter, $mailFilter)) {
-                        $usersUri = "https://graph.microsoft.com/v1.0/users?`$filter=$filter&`$select=id,displayName,mail,userPrincipalName&`$top=15"
-                        $users += @(Get-GraphPages -Uri $usersUri)
-                    }
-                    $users = @($users | Sort-Object id -Unique | Select-Object -First 20)
-                }
+                # Load all pages so substring and accent-insensitive matching is complete.
+                $usersUri = 'https://graph.microsoft.com/v1.0/users?$select=id,displayName,mail,userPrincipalName&$top=999'
+                $users = @(Get-GraphPages -Uri $usersUri | Where-Object {
+                    (ConvertTo-SearchText $_.displayName).Contains($query) -or
+                    (ConvertTo-SearchText $_.userPrincipalName).Contains($query) -or
+                    (ConvertTo-SearchText $_.mail).Contains($query)
+                } | Sort-Object displayName, userPrincipalName)
 
                 Send-JsonResponse -Context $context -Value @{ users = @($users | ForEach-Object {
                     @{ id = $_.id; displayName = $_.displayName; email = $_.mail; userPrincipalName = $_.userPrincipalName }

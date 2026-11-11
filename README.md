@@ -18,6 +18,7 @@ Chạy lại `Setup.cmd` để sửa shortcut tiêu chuẩn nếu bị lỗi ho�
 - **Không chọn private channel:** thao tác tại cấp Team. **Có chọn kênh:** chỉ thao tác trên kênh; khi thêm người chưa thuộc Team cha, ứng dụng hỏi trước khi thêm họ vào Team với quyền Member.
 - **Đổi quyền/gỡ:** chọn từ thành viên hiện có; chặn gỡ/hạ quyền Owner cuối cùng và nâng Guest thành Owner. Gỡ khỏi Team ảnh hưởng quyền truy cập Team và các kênh thuộc Team.
 - **Reset mật khẩu:** mở từ menu, chọn tối đa 100 người, nhập mật khẩu và xác nhận. Yêu cầu đổi mật khẩu lần đăng nhập sau mặc định tắt. Quyền reset phụ thuộc vai trò quản trị và chính sách tenant.
+- **Tìm kiếm:** nhập đoạn tên/email bất kỳ, không cần đúng chữ hoa, dấu tiếng Việt hay dấu câu. Tìm người để thêm thành viên cần ít nhất 2 chữ/số; danh bạ lớn có thể mất thêm thời gian tải.
 - **Kết quả:** xem báo cáo từng người hoặc mở lại từ chuông thông báo. **Làm lại** xóa lựa chọn/kết quả của chức năng hiện tại, giữ kết nối và lịch sử.
 
 ## Quyền Microsoft Graph

@@ -602,14 +602,19 @@
             if (!state.roles.has(key)) state.roles.set(key, membership.role);
           }
         }
+        function normalizeSearch(value) {
+          return String(value ?? "").toLocaleLowerCase("vi").normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "").replace(/\u0111/g, "d")
+            .replace(/[^\p{L}\p{N}]/gu, "");
+        }
         function renderMemberPicker() {
           const picker = byId("memberPicker");
           picker.hidden = state.operation === "add";
           if (picker.hidden) return;
           const box = byId("memberPickerList");
-          const query = byId("userSearch").value.trim().toLocaleLowerCase();
+          const query = normalizeSearch(byId("userSearch").value);
           const users = [...state.existingMembers.values()].filter((user) =>
-            `${user.displayName} ${user.userPrincipalName} ${user.email} ${user.memberships.map((m) => `${m.label} ${m.role} ${m.isGuest ? "Guest" : ""}`).join(" ")}`.toLocaleLowerCase().includes(query),
+            normalizeSearch(`${user.displayName} ${user.userPrincipalName} ${user.email} ${user.memberships.map((m) => `${m.label} ${m.role} ${m.isGuest ? "Guest" : ""}`).join(" ")}`).includes(query),
           ).sort((a, b) => a.displayName.localeCompare(b.displayName, "vi"));
           byId("memberPickerCount").textContent = `${users.length} / ${state.existingMembers.size} thành viên`;
           byId("refreshMembers").disabled = state.busy || state.memberPickerStatus === "loading";
@@ -699,9 +704,9 @@
 
         function renderTeams() {
           updateClearSelectionButtons();
-          const query = byId("teamSearch").value.trim().toLocaleLowerCase();
+          const query = normalizeSearch(byId("teamSearch").value);
           const teams = state.teams.filter((team) =>
-            team.displayName.toLocaleLowerCase().includes(query),
+            normalizeSearch(team.displayName).includes(query),
           );
           byId("teamCount").textContent =
             `${state.selectedTeams.size} đã chọn · ${teams.length} team`;
@@ -1061,7 +1066,7 @@
           const requestId = ++state.directoryRequest;
           const query = byId("userSearch").value.trim();
           const box = byId("userSuggestions");
-          if (query.length < 2) {
+          if (normalizeSearch(query).length < 2) {
             box.innerHTML = "";
             return;
           }
@@ -1547,9 +1552,8 @@
           if (!state.connected) { byId("passwordSearchResults").textContent = "Kết nối để tải danh sách nhân viên."; return; }
           if (passwordDirectoryStatus === "loading") { byId("passwordSearchResults").textContent = "Đang tải danh sách nhân viên…"; return; }
           if (passwordDirectoryStatus === "error") { byId("passwordSearchResults").textContent = passwordDirectoryError; return; }
-          const normalize = value => String(value || "").toLocaleLowerCase("vi").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
-          const query = normalize(byId("passwordSearch").value.trim());
-          const visible = passwordDirectoryUsers.filter(user => !query || [user.displayName, user.userPrincipalName, user.email].some(value => normalize(value).includes(query)));
+          const query = normalizeSearch(byId("passwordSearch").value);
+          const visible = passwordDirectoryUsers.filter(user => !query || [user.displayName, user.userPrincipalName, user.email].some(value => normalizeSearch(value).includes(query)));
           byId("passwordDirectoryCount").textContent = `${visible.length} / ${passwordDirectoryUsers.length} người`;
           if (!visible.length) { byId("passwordSearchResults").textContent = query ? "Không tìm thấy nhân viên. Thử tên khác hoặc email đầy đủ." : "Không có nhân viên trong danh sách."; return; }
           byId("passwordSearchResults").replaceChildren();

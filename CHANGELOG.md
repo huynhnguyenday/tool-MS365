@@ -2,6 +2,12 @@
 
 Ghi các thay đổi đáng chú ý của từng phiên bản, mới nhất ở trên. Phiên bản chương trình nằm trong `VERSION`; máy đã cài đặt chỉ phát hiện cập nhật sau khi phiên bản mới có trên GitHub `main`.
 
+## 1.3.1 — 2026-11-11
+
+### Cải tiến
+
+- Tìm Team và người dùng theo đoạn tên/email bất kỳ, không phân biệt chữ hoa, dấu tiếng Việt hay dấu câu.
+
 ## 1.3.0 — 2026-10-31
 
 ### Cải tiến
