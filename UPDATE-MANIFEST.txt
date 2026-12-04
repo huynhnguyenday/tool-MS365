@@ -6,6 +6,9 @@ UPDATE-MANIFEST.txt
 Update-TeamsChannelManager.ps1
 VERSION
 app/Start-PrivateChannelMembersUI.ps1
+app/ProjectWorkspace.ps1
+app/web/project-workspace.js
+app/web/project-workspace.css
 app/web/fa-solid-900.woff2
 app/web/favicon-16.png
 app/web/favicon-32.png
@@ -18,4 +21,5 @@ app/web/private-channel-members.html
 app/web/toolms-shortcut.ico
 scripts/Add-PrivateChannelMembers.ps1
 scripts/Create-TeamsChannelManagerShortcut.ps1
+scripts/Install-TeamsChannelManager.ps1
 scripts/Repair-LegacyLayout.ps1

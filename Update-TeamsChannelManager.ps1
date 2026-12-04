@@ -2,6 +2,7 @@
 param(
     [switch]$CheckOnly,
     [switch]$Apply,
+    [ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')]
     [string]$Repository = 'huynhnguyenday/tool-MS365',
     [string]$InstallDirectory = '',
     [int]$ParentProcessId = 0,
@@ -19,18 +20,21 @@ function Get-InstalledVersion {
     return [version]((Get-Content -LiteralPath $path -Raw).Trim())
 }
 
-function Get-RemoteVersion {
-    $uri = "https://raw.githubusercontent.com/$Repository/main/VERSION?cache=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
-    return [version]((Invoke-RestMethod -Uri $uri -Headers @{ 'User-Agent' = 'TeamsChannelManager-Updater' }).Trim())
-}
-
 $installed = Get-InstalledVersion
-$latest = Get-RemoteVersion
+$headers = @{ 'User-Agent' = 'TeamsChannelManager-Updater'; 'Cache-Control' = 'no-cache' }
+$commit = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/commits/main" -Headers $headers -TimeoutSec 20
+$revision = [string]$commit.sha
+if ($revision -notmatch '^[a-f0-9]{40}$') { throw 'GitHub returned an invalid commit.' }
+$latest = [version]((Invoke-RestMethod -Uri "https://raw.githubusercontent.com/$Repository/$revision/VERSION" -Headers $headers -TimeoutSec 20).Trim())
+$revisionPath = Join-Path $InstallDirectory '.local/installed-revision.txt'
+$installedRevision = if (Test-Path -LiteralPath $revisionPath) { (Get-Content -LiteralPath $revisionPath -Raw).Trim() } else { '' }
+$changed = $latest -ge $installed -and ($latest -gt $installed -or $installedRevision -ne "$Repository@$revision")
 $status = [ordered]@{
     repository = $Repository
     currentVersion = $installed.ToString()
     latestVersion = $latest.ToString()
-    updateAvailable = $latest -gt $installed
+    latestRevision = $revision
+    updateAvailable = $changed
 }
 
 if ($CheckOnly) {
@@ -39,7 +43,7 @@ if ($CheckOnly) {
 }
 
 if (-not $Apply) { throw 'Specify -CheckOnly or -Apply.' }
-if ($latest -le $installed) {
+if (-not $changed) {
     Write-Host "Version $installed is already current."
     exit 0
 }
@@ -52,14 +56,17 @@ $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("teams-channel-update-"
 $zipPath = Join-Path $tempRoot 'source.zip'
 $extractPath = Join-Path $tempRoot 'source'
 $backupRoot = Join-Path $InstallDirectory '.update-backup'
-$backupPath = Join-Path $backupRoot ("v$installed-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$backupPath = Join-Path $backupRoot ("v$installed-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N'))
+$copiedFiles = [System.Collections.Generic.List[string]]::new()
 
 try {
     New-Item -ItemType Directory -Path $tempRoot, $extractPath, $backupPath -Force | Out-Null
-    Invoke-WebRequest -Uri "https://github.com/$Repository/archive/refs/heads/main.zip" -OutFile $zipPath -Headers @{ 'User-Agent' = 'TeamsChannelManager-Updater' }
+    Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$Repository/archive/$revision.zip" -OutFile $zipPath -Headers $headers -TimeoutSec 120
     Expand-Archive -LiteralPath $zipPath -DestinationPath $extractPath -Force
     $sourceRoot = Get-ChildItem -LiteralPath $extractPath -Directory | Select-Object -First 1
     if (-not $sourceRoot) { throw 'Downloaded package does not contain a project directory.' }
+    $packageVersion = [version]((Get-Content -LiteralPath (Join-Path $sourceRoot.FullName 'VERSION') -Raw).Trim())
+    if ($packageVersion -ne $latest) { throw 'Downloaded package version differs from the checked version.' }
     $manifestPath = Join-Path $sourceRoot.FullName 'UPDATE-MANIFEST.txt'
     if (-not (Test-Path -LiteralPath $manifestPath)) { throw 'Downloaded package is missing UPDATE-MANIFEST.txt.' }
     $files = @(Get-Content -LiteralPath $manifestPath | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
@@ -81,10 +88,25 @@ try {
         $target = Join-Path $InstallDirectory $relativePath
         $targetDirectory = Split-Path -Parent $target
         New-Item -ItemType Directory -Path $targetDirectory -Force | Out-Null
+        $copiedFiles.Add($relativePath)
         Copy-Item -LiteralPath $source -Destination $target -Force
     }
     & (Join-Path $InstallDirectory 'scripts/Repair-LegacyLayout.ps1') -InstallDirectory $InstallDirectory -BackupDirectory $backupPath
+    New-Item -ItemType Directory -Path (Split-Path -Parent $revisionPath) -Force | Out-Null
+    [IO.File]::WriteAllText($revisionPath, "$Repository@$revision")
     Write-Host "Updated Teams Channel Manager from $installed to $latest. Backup: $backupPath"
+}
+catch {
+    foreach ($relativePath in $copiedFiles) {
+        $backupFile = Join-Path $backupPath $relativePath
+        $target = Join-Path $InstallDirectory $relativePath
+        if (Test-Path -LiteralPath $backupFile -PathType Leaf) {
+            Copy-Item -LiteralPath $backupFile -Destination $target -Force
+        } elseif (Test-Path -LiteralPath $target -PathType Leaf) {
+            Remove-Item -LiteralPath $target -Force
+        }
+    }
+    throw
 }
 finally {
     if (Test-Path -LiteralPath $tempRoot) {
@@ -96,5 +118,5 @@ finally {
 
 if ($Restart) {
     $launcher = Join-Path $InstallDirectory 'app/Start-PrivateChannelMembersUI.ps1'
-    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoLogo', '-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $launcher + '"'), '-Port', $Port) -WorkingDirectory $InstallDirectory -WindowStyle Hidden
+    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoLogo', '-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $launcher + '"'), '-Port', $Port, '-SkipUpdateCheck') -WorkingDirectory $InstallDirectory -WindowStyle Hidden
 }

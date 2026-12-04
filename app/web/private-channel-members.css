@@ -85,6 +85,8 @@ button > .fa-solid + span { margin-left: 6px; }
 }
 .panel-tools { position: absolute; top: 1px; right: 1px; z-index: 20; display: flex; gap: 8px; }
 .panel-tools .floating-menu-button { position: static; }
+#userPanel { position: relative; }
+#userPanel:has(> .panel-tools) .panel-head { padding-right: 96px; }
 .workspace-reset-button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); color: var(--green-dark); }
 .workspace-reset-button:hover:not(:disabled) { background: var(--mint); border-color: var(--green); }
 .workspace-reset-button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
@@ -946,6 +948,11 @@ h2 {
 }
 .assignment-team-head:hover { background: var(--green-dark); }
 .assignment-team-head .count { color: rgba(255, 255, 255, 0.82); }
+.restore-team-head { gap: 8px; }
+.restore-team-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; }
+.restore-team-toggle > span:first-child { overflow-wrap: anywhere; }
+.restore-team-toggle .count { flex-shrink: 0; }
+.restore-team-head .role-select { width: 90px; flex-shrink: 0; background: white; color: var(--green-dark); }
 .assignment-team-body { display: none; padding: 8px; }
 .assignment-team.open .assignment-team-body { display: grid; gap: 7px; }
 .assignment-channel {

@@ -2,6 +2,17 @@
 
 Ghi các thay đổi đáng chú ý của từng phiên bản, mới nhất ở trên. Phiên bản chương trình nằm trong `VERSION`; máy đã cài đặt chỉ phát hiện cập nhật sau khi phiên bản mới có trên GitHub `main`.
 
+## 1.4.0 — 2026-12-04
+
+- Mỗi lần mở shortcut/launcher đều kiểm tra GitHub và tự cập nhật theo commit mới nhất, kể cả khi số phiên bản không đổi; tải gói cố định theo commit đã kiểm tra.
+- Giữ bản hiện có khi không có mạng; chặn cập nhật lúc server đang chạy trên cổng đã chọn; sao lưu và khôi phục file nếu cài cập nhật thất bại.
+- Setup kiểm tra đủ file, cài Microsoft.Graph.Authentication cho người dùng hiện tại nếu thiếu và tạo/sửa shortcut Desktop, hỗ trợ OneDrive và đường dẫn có dấu cách.
+- Khi thêm thành viên, chọn quyền Member/Owner một lần ở Team cha; các channel con được chọn kế thừa quyền đó.
+- Khôi phục chức năng tạo dự án theo Team/kênh mẫu: kiểm tra Owner, xác nhận, cây kết quả/quy trình, tiến độ và nhật ký từng bước.
+- Theo dõi tạo dự án bất đồng bộ, chống gửi lặp và tiếp tục theo dõi trong cùng phiên server.
+- Thêm tùy chọn sao chép thư mục cấp đầu tiên từ mẫu vào các channel được chọn; không sao chép file, thư mục con hoặc quyền riêng.
+- Sửa các đoạn hướng dẫn và changelog bị lỗi tiếng Việt.
+
 ## 1.3.1 — 2026-11-11
 
 ### Cải tiến
