@@ -22,8 +22,18 @@ function Get-InstalledVersion {
 
 $installed = Get-InstalledVersion
 $headers = @{ 'User-Agent' = 'TeamsChannelManager-Updater'; 'Cache-Control' = 'no-cache' }
-$commit = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/commits/main" -Headers $headers -TimeoutSec 20
-$revision = [string]$commit.sha
+try {
+    $commit = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/commits/main" -Headers $headers -TimeoutSec 20
+    $revision = [string]$commit.sha
+}
+catch {
+    # Git's public ref advertisement is independent of the REST API quota.
+    # Read it directly so installed machines do not need Git or a GitHub token.
+    Write-Verbose 'GitHub API unavailable; checking the public Git branch reference.'
+    $refs = Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$Repository.git/info/refs?service=git-upload-pack" -Headers $headers -TimeoutSec 20
+    $refText = if ($refs.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($refs.Content) } else { [string]$refs.Content }
+    $revision = [regex]::Match($refText, '([a-f0-9]{40}) refs/heads/main(?:\x00|\n)').Groups[1].Value
+}
 if ($revision -notmatch '^[a-f0-9]{40}$') { throw 'GitHub returned an invalid commit.' }
 $latest = [version]((Invoke-RestMethod -Uri "https://raw.githubusercontent.com/$Repository/$revision/VERSION" -Headers $headers -TimeoutSec 20).Trim())
 $revisionPath = Join-Path $InstallDirectory '.local/installed-revision.txt'
