@@ -455,6 +455,7 @@
             : '<div class="empty">Chưa có thông báo.</div>';
         };
         let notificationSequence = 0;
+        let toastTimer;
         const notify = (text, type = "info", results = null) => {
           if (!text) return;
           if (!["info", "success", "warning", "error"].includes(type)) type = "info";
@@ -484,27 +485,10 @@
           close.setAttribute("aria-label", "Đóng thông báo");
           close.setAttribute("title", "Đóng thông báo");
           toast.append(content, close);
-          byId("toastStack").appendChild(toast);
-          let remaining = type === "error" ? 10000 : type === "warning" ? 7000 : 4200;
-          let started, timer, paused = true;
-          const dismiss = () => { clearTimeout(timer); toast.remove(); };
-          const pause = () => {
-            if (paused) return;
-            paused = true; clearTimeout(timer); remaining -= Date.now() - started;
-          };
-          const resume = () => {
-            if (toast.matches(":hover") || toast.contains(document.activeElement)) return;
-            if (!paused) return;
-            paused = false;
-            started = Date.now(); timer = setTimeout(dismiss, Math.max(0, remaining));
-          };
-          close.addEventListener("click", dismiss);
-          toast.addEventListener("mouseenter", pause);
-          toast.addEventListener("mouseleave", resume);
-          toast.addEventListener("focusin", pause);
-          toast.addEventListener("focusout", resume);
-          resume();
-          while (byId("toastStack").children.length > 3) byId("toastStack").firstElementChild.remove();
+          clearTimeout(toastTimer);
+          byId("toastStack").replaceChildren(toast);
+          close.addEventListener("click", () => toast.remove());
+          toastTimer = setTimeout(() => toast.remove(), 500);
         };
         const setNotice = (id, text, type = "info") => {
           const el = byId(id);
@@ -1249,10 +1233,17 @@
               ? "error"
               : "skipped";
         function notifyMemberResult(item) {
-          const label = { Added: "Đã thêm", Updated: "Đã cập nhật quyền", Removed: "Đã gỡ", AlreadyAbsent: "Đã vắng mặt", Unchanged: "Quyền không đổi", AlreadyMember: "Đã có sẵn", Skipped: "Đã bỏ qua" }[item.status] || "Thất bại";
           const type = resultKind(item) === "error" ? "error" : resultKind(item) === "success" ? "success" : "info";
-          const commands = (item.trace || []).filter((step) => step.command).length;
-          notify(`${label}: ${item.channel} → ${item.user}${item.role ? ` · ${item.role === "owner" ? "Owner" : "Member"}` : ""}. ${commands ? `Đã chạy ${commands} lệnh; xem chi tiết để theo dõi thứ tự.` : "Chưa có lệnh Graph được ghi nhận."}${type === "error" ? ` Lỗi: ${item.detail}` : ""}`, type, [item]);
+          const channel = String(item.channel || "");
+          const scope = channel.endsWith(" / Team cha")
+            ? `Team ${channel.slice(0, -" / Team cha".length)}`
+            : `kênh ${channel}`;
+          const action = item.status === "Removed" || state.operation === "remove"
+            ? "Gỡ khỏi" : item.status === "Updated" || state.operation === "update"
+              ? "Đổi quyền tại" : "Thêm vào";
+          const outcome = type === "error" ? "lỗi" : type === "success" ? "thành công"
+            : { AlreadyAbsent: "đã vắng mặt", Unchanged: "quyền không đổi", AlreadyMember: "đã có sẵn", Skipped: "đã bỏ qua" }[item.status] || "đã bỏ qua";
+          notify(`${action} ${scope}: ${outcome}.`, type, [item]);
         }
         const renderTrace = (trace) => trace?.length
           ? `<section class="execution-trace"><h3>Thứ tự thực thi trên máy chủ</h3><p>Các lệnh Graph và bước xử lý của yêu cầu này, theo thứ tự thực tế. Không chứa thông tin xác thực.</p><ol>${trace.map((step) => `<li class="trace-step ${step.status === "error" ? "error" : ""}"><div><strong>${step.status === "error" ? "Lỗi" : step.status === "success" ? "Thành công" : "Kiểm tra"}</strong> · <time>${escapeText(new Date(step.time).toLocaleString("vi-VN"))}</time></div>${step.command ? `<pre><code>${escapeText(step.command)}</code></pre>` : ""}<p>${escapeText(step.detail)}</p></li>`).join("")}</ol></section>`
