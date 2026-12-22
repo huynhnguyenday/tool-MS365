@@ -488,7 +488,7 @@
           clearTimeout(toastTimer);
           byId("toastStack").replaceChildren(toast);
           close.addEventListener("click", () => toast.remove());
-          toastTimer = setTimeout(() => toast.remove(), 500);
+          toastTimer = setTimeout(() => toast.remove(), 1000);
         };
         const setNotice = (id, text, type = "info") => {
           const el = byId(id);
