@@ -40,6 +40,7 @@
         <section class="project-preview"><div class="project-section-head"><h3 id="projectPreviewTitle">Cấu trúc dự án</h3><button id="projectTreeMode" class="project-mode-button" type="button" aria-pressed="false" title="Chuyển sang cây quy trình thực tế"><i class="fa-solid fa-sitemap" aria-hidden="true"></i><span>Kết quả</span></button></div><p id="projectPreviewCounts" class="scope-count"></p><div id="projectSummary" class="project-scroll" tabindex="0" aria-label="Cây cấu trúc dự án"></div></section>
         <section id="projectWorkflow" class="project-workflow"><div class="project-section-head"><h3>Quy trình tạo dự án</h3><span id="projectStepLabel" class="scope-count"></span></div><div id="projectWorkflowSteps" aria-live="polite"></div><progress id="projectChannelProgress" value="0" max="3" aria-label="Tiến độ ba bước tạo dự án"></progress><p id="projectChannelProgressText" role="status"></p><p id="projectProgress" role="status"></p></section>
         <button id="projectCreate" class="primary full-width" type="button"><i class="fa-solid fa-folder-plus" aria-hidden="true"></i> Xác nhận tạo dự án</button><button id="projectResume" type="button" class="full-width" hidden>Tiếp tục theo dõi quy trình</button>
+        <button id="projectReuse" type="button" class="full-width" hidden>Tạo dự án khác với cấu hình này</button>
         <div class="project-report-actions"><button id="projectViewReport" type="button" hidden><i class="fa-solid fa-clipboard-list" aria-hidden="true"></i> Báo cáo kết quả</button><button id="projectViewTrace" type="button" disabled><i class="fa-solid fa-terminal" aria-hidden="true"></i> Nhật ký thực thi</button></div>
       </div></aside>`;
     document.querySelector('.password-workspace').after(grid);
@@ -85,6 +86,8 @@
       byId('projectCreate').disabled=locked() || !state.connected || model.status!=='ready' || !model.selected.size || !model.users.size || !byId('projectName').value.trim() || !!model.requestId;
       for (const [id,disabled] of [['projectClearSource',!model.source],['projectClearChannels',!model.selected.size],['projectClearUsers',!model.users.size],['projectClearUserSearch',!byId('projectUserSearch').value],['projectSelectAllChannels',model.status!=='ready'||!visible.length],['projectChannelFilter',model.status!=='ready'],['projectReloadChannels',!model.source]]) byId(id).disabled=locked()||disabled;
       byId('projectResume').hidden=!model.requestId;
+      byId('projectReuse').hidden=!model.requestId || !model.job?.done;
+      byId('projectReuse').disabled=locked() || !state.connected;
     }
     function refresh() {
       const query=normalize(byId('projectSourceSearch').value), teams=state.teams.filter(t=>normalize(t.displayName).includes(query));
@@ -154,6 +157,15 @@
       finally{state.confirming=false;setLock(false);if(!model.requestId)byId('projectCreate').focus();}
     });
     on('projectResume','click',async()=>{if(locked()||!state.connected||!model.requestId)return;setLock(true,'projectResume');try{await follow(await api(`/api/projects/job?requestId=${encodeURIComponent(model.requestId)}`));}catch(e){byId('projectProgress').textContent=`Chưa xác định đầy đủ kết quả: ${e.message}`;notify(byId('projectProgress').textContent,'warning');}finally{setLock(false,'projectResume');}});
+    on('projectReuse','click',()=>{
+      if(locked() || !state.connected || !model.job?.done)return;
+      model.requestId='';model.job=null;model.execution=false;
+      try{sessionStorage.removeItem('teams-project-request');}catch(_){}
+      byId('projectName').value='';byId('projectProgress').textContent='Giữ cấu hình đã chọn. Nhập tên dự án mới rồi xác nhận tạo.';
+      byId('projectTrace').textContent='';byId('projectTraceCount').textContent='';
+      byId('projectViewTrace').disabled=true;byId('projectViewReport').hidden=true;
+      update();byId('projectName').focus();
+    });
     on('projectViewReport','click',()=>{if(model.job?.results.length)showResults(report(model.job),true);});
     on('projectViewTrace','click',()=>{if(model.job?.trace.length)traceDialog.showModal();});
     const closeTrace=()=>{traceDialog.close();byId('projectViewTrace').focus();};on('projectTraceClose','click',closeTrace);on('projectTraceDone','click',closeTrace);traceDialog.addEventListener('cancel',e=>{e.preventDefault();closeTrace();});

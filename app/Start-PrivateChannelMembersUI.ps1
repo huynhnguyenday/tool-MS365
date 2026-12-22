@@ -12,9 +12,53 @@ if (-not $SkipUpdateCheck) {
     Write-Host 'Checking GitHub for updates...'
     $activeListener = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
     if ($activeListener.Count) {
-        & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $installRoot 'Update-TeamsChannelManager.ps1') -CheckOnly -InstallDirectory $installRoot
-        Write-Warning "Port $Port is already in use. Close the running server and open the shortcut again to update safely."
-        return
+        $listenerProcessIds = @($activeListener | Select-Object -ExpandProperty OwningProcess -Unique)
+        $httpSysListener = $listenerProcessIds -contains 4
+        if ($httpSysListener) {
+            # HttpListener registers with HTTP.sys, so TCP reports System (PID 4).
+            # Locate this installation's PowerShell host rather than stopping System.
+            $scriptPattern = '(?i)(?:"' + [regex]::Escape($PSCommandPath) + '"|(?<!\S)' + [regex]::Escape($PSCommandPath) + '(?=\s|$))'
+            $serverProcesses = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe'" | Where-Object {
+                $_.ProcessId -ne $PID -and $_.CommandLine -match $scriptPattern -and (
+                    ($_.CommandLine -match '(?i)(?:^|\s)-Port\s+"?(\d+)"?(?=\s|$)' -and [int]$Matches[1] -eq $Port) -or
+                    ($Port -eq 8765 -and $_.CommandLine -notmatch '(?i)(?:^|\s)-Port\b')
+                )
+            })
+            $listenerProcessIds = @($listenerProcessIds | Where-Object { $_ -ne 4 }) + @($serverProcesses | Select-Object -ExpandProperty ProcessId)
+            $listenerProcessIds = @($listenerProcessIds | Select-Object -Unique)
+        }
+        foreach ($listenerProcessId in $listenerProcessIds) {
+            if ($listenerProcessId -le 4 -or $listenerProcessId -eq $PID) {
+                throw "Cannot stop reserved process $listenerProcessId on port $Port. Choose another port."
+            }
+            Write-Host "Stopping process $listenerProcessId on port $Port..."
+            try {
+                Stop-Process -Id $listenerProcessId -Force -ErrorAction Stop
+            } catch {
+                if (Get-Process -Id $listenerProcessId -ErrorAction SilentlyContinue) {
+                    throw "Could not stop process $listenerProcessId on port ${Port}: $($_.Exception.Message)"
+                }
+            }
+        }
+        $portDeadline = [DateTime]::UtcNow.AddSeconds(10)
+        while ($true) {
+            if ($httpSysListener) {
+                # Other HTTP.sys URL registrations may keep the TCP port open.
+                # Test our exact URL instead of waiting for all of PID 4 to disappear.
+                $probe = New-Object System.Net.HttpListener
+                try {
+                    $probe.Prefixes.Add("http://127.0.0.1:$Port/")
+                    $probe.Start()
+                    break
+                } catch {
+                    if ([DateTime]::UtcNow -ge $portDeadline) { throw "Could not release the application's HTTP URL on port ${Port}: $($_.Exception.Message)" }
+                } finally { $probe.Close() }
+            } elseif (-not (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)) {
+                break
+            }
+            if ([DateTime]::UtcNow -ge $portDeadline) { throw "Port $Port is still in use after stopping its listener. Try opening the shortcut again." }
+            Start-Sleep -Milliseconds 200
+        }
     }
     & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $installRoot 'Update-TeamsChannelManager.ps1') -Apply -InstallDirectory $installRoot
     if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not update from GitHub. Starting the installed version.' }
@@ -252,6 +296,48 @@ function Invoke-ExistingMembershipChange {
     return $results.ToArray()
 }
 
+function Invoke-ReaddMembership {
+    param([string]$UserId, [string]$Role, [hashtable]$MembersById, [string]$MembersUri, $Trace)
+    $roles = [string[]]@()
+    if ($Role -eq 'owner') { $roles = [string[]]@('owner') }
+    $oldMember = $null
+    if ($MembersById.ContainsKey($UserId)) {
+        $oldMember = $MembersById[$UserId]
+        if (@($oldMember.roles) -contains 'owner') {
+            if (@($MembersById.Values | Where-Object { @($_.roles) -contains 'owner' }).Count -le 1) {
+                throw 'Không thể gỡ Owner cuối cùng để thêm lại. Hãy chỉ định Owner khác trước.'
+            }
+        }
+        if ($Role -eq 'owner' -and @($oldMember.roles) -contains 'guest') { throw 'Không thể nâng Guest thành Owner.' }
+        if (-not $oldMember.id) { throw 'Thiếu membership ID; chưa gỡ thành viên.' }
+        Invoke-MembershipGraphRequest -Method DELETE -Uri "$MembersUri/$(Get-GraphPathValue ([string]$oldMember.id))" -Trace $Trace | Out-Null
+        $MembersById.Remove($UserId)
+        Add-MembershipTrace -Trace $Trace -Status 'success' -Detail 'Đã gỡ thành viên để thêm lại với quyền đã chọn.'
+    }
+    $payload = @{ '@odata.type' = '#microsoft.graph.aadUserConversationMember'; roles = $roles; 'user@odata.bind' = "https://graph.microsoft.com/v1.0/users('$UserId')" }
+    try {
+        $added = Invoke-MembershipGraphRequest -Method POST -Uri $MembersUri -Body $payload -Trace $Trace
+        $MembersById[$UserId] = @{ id = [string]$added.id; userId = $UserId; roles = $roles }
+    }
+    catch {
+        $failure = Get-GraphErrorText -ErrorRecord $_
+        if ($null -ne $oldMember) {
+            try {
+                $payload.roles = [string[]]@($oldMember.roles)
+                $restored = Invoke-MembershipGraphRequest -Method POST -Uri $MembersUri -Body $payload -Trace $Trace
+                $MembersById[$UserId] = @{ id = [string]$restored.id; userId = $UserId; roles = $oldMember.roles }
+            }
+            catch {
+                throw "Đã gỡ nhưng thêm quyền mới thất bại: $failure. Khôi phục cũng thất bại: $(Get-GraphErrorText -ErrorRecord $_)"
+            }
+            throw "Thêm quyền mới thất bại: $failure. Đã khôi phục thành viên với quyền cũ."
+        }
+        throw $failure
+    }
+    if ($null -ne $oldMember) { return "Đã gỡ và thêm lại với quyền $Role." }
+    return "Đã thêm với quyền $Role."
+}
+
 function Get-GraphPages {
     param(
         [Parameter(Mandatory = $true)][string]$Uri,
@@ -279,6 +365,9 @@ function Get-GraphErrorText {
 
     $rawMessage = [string]$ErrorRecord.Exception.Message
     $details = [string]$ErrorRecord.ErrorDetails.Message
+    if (($rawMessage + ' ' + $details) -match 'Failed to get license information for the user') {
+        return 'Microsoft Graph từ chối truy cập vì không xác minh được giấy phép Office 365 của tài khoản đang kết nối. Nhờ quản trị viên kiểm tra giấy phép và trạng thái dịch vụ Microsoft Teams/SharePoint của tài khoản này, sau đó kết nối lại Microsoft 365. Quyền quản trị không thay thế giấy phép sử dụng. Nếu chỉ cần tạo Team và kênh, có thể bỏ chọn “Sao chép thư mục cấp đầu tiên” để không gọi bước đọc thư mục; các yêu cầu giấy phép khác của Microsoft 365 vẫn áp dụng. (Forbidden: Failed to get license information for the user.)'
+    }
     if (-not [string]::IsNullOrWhiteSpace($details)) {
         try {
             $graphError = $details | ConvertFrom-Json
@@ -430,10 +519,18 @@ try {
             }
 
             if ($path -eq '/api/connect' -and $method -eq 'POST') {
-                Connect-MgGraph -Scopes $script:GraphScopes -NoWelcome | Out-Null
+                # Discard the previous Graph session before requesting the full scope set.
+                if (Get-MgContext) { Disconnect-MgGraph -ErrorAction Stop | Out-Null }
+                $script:GraphConnected = $false
+                Connect-MgGraph -Scopes $script:GraphScopes -ContextScope Process -NoWelcome -ErrorAction Stop | Out-Null
                 $graphContext = Get-MgContext
                 if (-not $graphContext -or -not $graphContext.Account) {
                     throw 'Microsoft Graph sign-in did not return an account.'
+                }
+                $missingScopes = @($script:GraphScopes | Where-Object { $_ -notin $graphContext.Scopes })
+                if ($missingScopes.Count) {
+                    Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null
+                    throw "Microsoft Graph chưa cấp đủ quyền: $($missingScopes -join ', '). Kết nối lại và chấp thuận các quyền được yêu cầu bằng tài khoản quản trị."
                 }
                 $script:GraphConnected = $true
                 Send-JsonResponse -Context $context -Value @{
@@ -630,6 +727,14 @@ try {
                 $assignments = @($body.assignments)
                 $teamAssignments = @($body.teamAssignments)
                 $restoreChannels = [bool]$body.restoreChannels
+                # Reuse reads only within this explicitly identified add run.
+                $useRunCache = $operation -eq 'add' -and -not $restoreChannels -and [string]$body.operationId -match '^[0-9a-f-]{36}$'
+                if ($useRunCache -and ($script:membershipRunId -ne [string]$body.operationId -or [DateTime]::UtcNow -gt $script:membershipRunExpires)) {
+                    $script:membershipRunId = [string]$body.operationId
+                    $script:membershipRunExpires = [DateTime]::UtcNow.AddMinutes(10)
+                    $script:membershipRunReads = @{}
+                    $script:membershipRunParents = @{}
+                }
                 $channelIds = @($assignments | ForEach-Object { [string]$_.channelId } | Where-Object { $_ } | Select-Object -Unique)
                 $isPrivateChannelFlow = $channelIds.Count -gt 0
                 $parsedTeamId = [guid]::Empty
@@ -658,7 +763,12 @@ try {
                 $channelsById = @{}
                 if ($channelIds.Count -gt 0) {
                     $channelsUri = "https://graph.microsoft.com/v1.0/teams/$teamId/channels?`$select=id,displayName,membershipType"
-                    $availableChannels = @(Get-GraphPages -Uri $channelsUri -Trace $membershipTrace | Where-Object { $_.membershipType -eq 'private' })
+                    if ($useRunCache -and $script:membershipRunReads.ContainsKey($channelsUri)) {
+                        $availableChannels = $script:membershipRunReads[$channelsUri]
+                    } else {
+                        $availableChannels = @(Get-GraphPages -Uri $channelsUri -Trace $membershipTrace | Where-Object { $_.membershipType -eq 'private' })
+                        if ($useRunCache) { $script:membershipRunReads[$channelsUri] = $availableChannels }
+                    }
                     foreach ($channel in $availableChannels) { $channelsById[$channel.id] = $channel }
                     foreach ($channelId in $channelIds) {
                         if (-not $channelsById.ContainsKey($channelId)) { throw 'One selected channel is not a private channel in this team.' }
@@ -667,8 +777,13 @@ try {
 
                 $teamMembersUri = "https://graph.microsoft.com/v1.0/teams/$teamId/members"
                 $teamMemberIds = @{}
-                foreach ($member in Get-GraphPages -Uri $teamMembersUri -Trace $membershipTrace) {
-                    if ($member.userId) { $teamMemberIds[$member.userId] = $member }
+                if ($useRunCache -and $script:membershipRunReads.ContainsKey($teamMembersUri)) {
+                    $teamMemberIds = $script:membershipRunReads[$teamMembersUri]
+                } else {
+                    foreach ($member in Get-GraphPages -Uri $teamMembersUri -Trace $membershipTrace) {
+                        if ($member.userId) { $teamMemberIds[$member.userId] = $member }
+                    }
+                    if ($useRunCache) { $script:membershipRunReads[$teamMembersUri] = $teamMemberIds }
                 }
 
                 if ($restoreChannels) {
@@ -682,9 +797,12 @@ try {
                     $teamErrors = @{}
                     foreach ($user in $users) {
                         $userId = [string]$user.id
-                        $userRoles = @($assignments | Where-Object { [string]$_.userId -eq $userId } | ForEach-Object { [string]$_.role } | Select-Object -Unique)
-                        if ($userRoles.Count -ne 1) { throw 'Select one role per user for this Team and its channels.' }
-                        $teamRole = $userRoles[0]
+                        $teamRole = 'member'
+                        if ($teamMemberIds.ContainsKey($userId) -and @($teamMemberIds[$userId].roles) -contains 'owner') { $teamRole = 'owner' }
+                        if ($null -ne $body.restoreTeamRole) {
+                            if ([string]$body.restoreTeamRole -notin @('member', 'owner')) { throw 'Invalid recovery role override.' }
+                            $teamRole = [string]$body.restoreTeamRole
+                        }
                         try {
                             if ($teamMemberIds.ContainsKey($userId)) {
                                 $teamResults = @(Invoke-ExistingMembershipChange -Operation update -Assignments @(@{ userId = $userId; role = $teamRole }) -MembersById $teamMemberIds -MembersUri $teamMembersUri -Users $users -Trace $membershipTrace -ScopeName 'Team cha')
@@ -716,6 +834,9 @@ try {
                             $membersById = @{}
                             foreach ($member in $channelMembers) { if ($member.userId) { $membersById[[string]$member.userId] = $member } }
                             if ($membersById.ContainsKey($userId)) {
+                                if ($null -eq $body.restoreTeamRole) {
+                                    $assignment.role = if (@($membersById[$userId].roles) -contains 'owner') { 'owner' } else { 'member' }
+                                }
                                 foreach ($result in @(Invoke-ExistingMembershipChange -Operation update -Assignments @($assignment) -MembersById $membersById -MembersUri $membersUri -Users $users -Trace $membershipTrace -ScopeName ([string]$channel.displayName))) { $results.Add($result) }
                                 continue
                             }
@@ -764,162 +885,68 @@ try {
                     continue
                 }
 
-                # Flow 1: no private channel was selected. Add or update users at
-                # team level only. Standard-channel access is inherited from team
-                # membership, and each user can be assigned Member or Owner.
-                if (-not $isPrivateChannelFlow) {
-                    if ([bool]$body.validateOnly) {
-                        Send-JsonResponse -Context $context -Value @{ validated = $true; results = @() }
-                        continue
-                    }
-                    $results = [System.Collections.Generic.List[object]]::new()
-                    foreach ($assignment in $teamAssignments) {
-                        $userId = [string]$assignment.userId
-                        $role = [string]$assignment.role
-                        $user = $users | Where-Object { [string]$_.id -eq $userId } | Select-Object -First 1
-                        $upn = [string]$user.userPrincipalName
-                        $desiredRoles = [string[]]@()
-                        if ($role -eq 'owner') { $desiredRoles = [string[]]@('owner') }
-                        try {
-                            if ($teamMemberIds.ContainsKey($userId)) {
-                                $existingMember = $teamMemberIds[$userId]
-                                $isOwner = @($existingMember.roles) -contains 'owner'
-                                if (($role -eq 'owner') -eq $isOwner) {
-                                    Add-MembershipTrace -Trace $membershipTrace -Status 'info' -Detail "Người dùng đã thuộc Team với quyền $role; không gửi lệnh thêm hoặc đổi quyền."
-                                    $results.Add(@{ channel = 'Team (standard channels)'; user = $upn; status = 'AlreadyMember'; detail = "Already in the team as $role." })
-                                    continue
-                                }
-                                foreach ($result in @(Invoke-ExistingMembershipChange -Operation update -Assignments @($assignment) -MembersById $teamMemberIds -MembersUri $teamMembersUri -Users $users -Trace $membershipTrace -ScopeName 'Team (standard channels)')) { $results.Add($result) }
-                            }
-                            else {
-                                $teamMemberBody = @{
-                                    '@odata.type' = '#microsoft.graph.aadUserConversationMember'
-                                    roles = $desiredRoles
-                                    'user@odata.bind' = "https://graph.microsoft.com/v1.0/users('$userId')"
-                                }
-                                Invoke-MembershipGraphRequest -Method POST -Uri $teamMembersUri -Body $teamMemberBody -Trace $membershipTrace | Out-Null
-                                $results.Add(@{ channel = 'Team (standard channels)'; user = $upn; status = 'Added'; detail = "Added to the team as $role. Standard channels are inherited automatically." })
-                            }
-                        }
-                        catch {
-                            $results.Add(@{ channel = 'Team (standard channels)'; user = $upn; status = 'Error'; detail = Get-GraphErrorText -ErrorRecord $_ })
-                        }
-                    }
-                    Send-JsonResponse -Context $context -Value @{ flow = 'team'; results = $results.ToArray(); trace = $membershipTrace.ToArray() }
-                    continue
-                }
-
-                # Flow 2: private channels were selected. Ensure users are parent-
-                # team members (always as Member), after explicit confirmation,
-                # before applying the per-channel Member/Owner assignments.
-                $missingTeamUsers = @($users | Where-Object {
-                    $candidateId = [string]$_.id
-                    [string]::IsNullOrWhiteSpace($candidateId) -or -not $teamMemberIds.ContainsKey($candidateId)
-                } | Sort-Object id -Unique)
-                if ($missingTeamUsers.Count -gt 0 -and -not [bool]$body.addMissingToTeam) {
-                    $missingPeople = @($missingTeamUsers | ForEach-Object {
-                        @{ id = [string]$_.id; displayName = [string]$_.displayName; userPrincipalName = [string]$_.userPrincipalName; email = [string]$_.email }
-                    })
-                    Send-JsonResponse -Context $context -Value @{
-                        needsTeamConfirmation = $true
-                        missingUsers = $missingPeople
-                        results = @()
-                        message = 'Some selected users are not members of the parent team.'
-                    }
-                    continue
-                }
-
                 if ([bool]$body.validateOnly) {
                     Send-JsonResponse -Context $context -Value @{ validated = $true; results = @() }
                     continue
                 }
-
-                $teamAddErrors = @{}
-                if ($missingTeamUsers.Count -gt 0) {
-                    foreach ($user in $missingTeamUsers) {
-                        $userId = [string]$user.id
-                        try {
-                            $teamRoles = [string[]]@()
-                            $teamMemberBody = @{
-                                '@odata.type' = '#microsoft.graph.aadUserConversationMember'
-                                roles = $teamRoles
-                                'user@odata.bind' = "https://graph.microsoft.com/v1.0/users('$userId')"
-                            }
-                            $teamMemberUri = "https://graph.microsoft.com/v1.0/teams/$teamId/members"
-                            Add-MembershipTrace -Trace $membershipTrace -Status 'info' -Detail 'Đã nhận xác nhận thêm người thiếu vào Team cha với quyền Member.'
-                            Invoke-MembershipGraphRequest -Method POST -Uri $teamMemberUri -Body $teamMemberBody -Trace $membershipTrace | Out-Null
-                            $teamMemberIds[$userId] = @{ userId = $userId; roles = @() }
-                            $membershipEvents.Add(@{
-                                channel = 'Team cha'; user = [string]$user.userPrincipalName; role = 'member'
-                                status = 'Added'; detail = 'Đã thêm vào Team cha với quyền Member sau khi xác nhận.'
-                                trace = $membershipTrace.ToArray()
-                            })
-                            if ($channelIds.Count -gt 0) {
-                                Start-Sleep -Seconds 2
-                                Add-MembershipTrace -Trace $membershipTrace -Command 'Start-Sleep -Seconds 2' -Status 'success' -Detail 'Chờ đồng bộ thành viên Team cha trước khi thêm vào private channel.'
-                            }
-                        }
-                        catch {
-                            $teamAddErrors[$userId] = Get-GraphErrorText -ErrorRecord $_
-                        }
-                    }
-                }
-
                 $results = [System.Collections.Generic.List[object]]::new()
-                foreach ($channelId in $channelIds) {
-                    $channel = $channelsById[$channelId]
-                    $channelMembersUri = "https://graph.microsoft.com/v1.0/teams/$teamId/channels/$(Get-GraphPathValue $channelId)/members"
-                    $channelMemberIds = @{}
-                    foreach ($member in Get-GraphPages -Uri $channelMembersUri -Trace $membershipTrace) {
-                        if ($member.userId) { $channelMemberIds[$member.userId] = $true }
+                $teamErrors = @{}
+                foreach ($user in $users) {
+                    $userId = [string]$user.id
+                    $role = 'member'
+                    if ($isPrivateChannelFlow) {
+                        $role = [string](@($assignments | Where-Object { [string]$_.userId -eq $userId })[0].role)
+                    } else {
+                        $role = [string](@($teamAssignments | Where-Object { [string]$_.userId -eq $userId })[0].role)
                     }
-
-                    $channelAssignments = @($assignments | Where-Object { [string]$_.channelId -eq [string]$channelId })
-                    foreach ($assignment in $channelAssignments) {
+                    $teamResult = @{ channel = 'Team cha'; user = [string]$user.userPrincipalName; role = $role; status = 'Added'; detail = '' }
+                    try {
+                        $parentKey = "$teamId|$userId"
+                        if ($useRunCache -and $isPrivateChannelFlow -and $script:membershipRunParents.ContainsKey($parentKey)) {
+                            $teamResult.status = 'Unchanged'
+                            $teamResult.detail = 'Team cha đã được xử lý trong lượt này.'
+                        } else {
+                            $teamResult.detail = Invoke-ReaddMembership -UserId $userId -Role $role -MembersById $teamMemberIds -MembersUri $teamMembersUri -Trace $membershipTrace
+                            if ($isPrivateChannelFlow) { Start-Sleep -Seconds 2 }
+                            if ($useRunCache -and $isPrivateChannelFlow) { $script:membershipRunParents[$parentKey] = $true }
+                        }
+                    } catch {
+                        $teamResult.status = 'Error'
+                        $teamResult.detail = Get-GraphErrorText -ErrorRecord $_
+                        $teamErrors[$userId] = $teamResult.detail
+                    }
+                    if ($isPrivateChannelFlow) { $membershipEvents.Add($teamResult) } else { $results.Add($teamResult) }
+                }
+                foreach ($channelId in $channelIds) {
+                    $membersUri = "https://graph.microsoft.com/v1.0/teams/$teamId/channels/$(Get-GraphPathValue $channelId)/members"
+                    $membersById = @{}
+                    try {
+                        if ($useRunCache -and $script:membershipRunReads.ContainsKey($membersUri)) {
+                            $membersById = $script:membershipRunReads[$membersUri]
+                        } else {
+                            foreach ($member in Get-GraphPages -Uri $membersUri -Trace $membershipTrace) {
+                                if ($member.userId) { $membersById[[string]$member.userId] = $member }
+                            }
+                            if ($useRunCache) { $script:membershipRunReads[$membersUri] = $membersById }
+                        }
+                        $readError = $null
+                    } catch { $readError = Get-GraphErrorText -ErrorRecord $_ }
+                    foreach ($assignment in @($assignments | Where-Object { [string]$_.channelId -eq $channelId })) {
                         $userId = [string]$assignment.userId
                         $user = $users | Where-Object { [string]$_.id -eq $userId } | Select-Object -First 1
-                        $upn = [string]$user.userPrincipalName
-                        $channelRole = [string]$assignment.role
-                        if ($teamAddErrors.ContainsKey($userId)) {
-                            Add-MembershipTrace -Trace $membershipTrace -Status 'error' -Detail 'Không thêm vào kênh vì bước thêm vào Team cha thất bại.'
-                            $results.Add(@{ channel = $channel.displayName; user = $upn; status = 'TeamAddError'; detail = $teamAddErrors[$userId] })
-                            continue
-                        }
-                        if ([string]::IsNullOrWhiteSpace($userId) -or -not $teamMemberIds.ContainsKey($userId)) {
-                            Add-MembershipTrace -Trace $membershipTrace -Status 'error' -Detail 'Không thêm vào kênh vì người dùng chưa thuộc Team cha.'
-                            $results.Add(@{ channel = $channel.displayName; user = $upn; status = 'NotInTeam'; detail = 'Add the person to the parent team first.' })
-                            continue
-                        }
-                        if ($channelMemberIds.ContainsKey($userId)) {
-                            Add-MembershipTrace -Trace $membershipTrace -Status 'info' -Detail 'Người dùng đã thuộc kênh; không gửi lệnh thêm hoặc đổi quyền kênh.'
-                            $results.Add(@{ channel = $channel.displayName; user = $upn; status = 'AlreadyMember'; detail = 'Already in this channel.' })
-                            continue
-                        }
-
-                        $result = @{ channel = $channel.displayName; user = $upn; status = ''; detail = '' }
+                        $result = @{ channel = $channelsById[$channelId].displayName; user = [string]$user.userPrincipalName; role = [string]$assignment.role; status = 'Added'; detail = '' }
                         try {
-                            $channelRoles = [string[]]@()
-                            if ($channelRole -eq 'owner') { $channelRoles = [string[]]@('owner') }
-                            $memberBody = @{
-                                '@odata.type' = '#microsoft.graph.aadUserConversationMember'
-                                roles = $channelRoles
-                                'user@odata.bind' = "https://graph.microsoft.com/v1.0/users('$userId')"
-                            }
-                            $memberUri = "https://graph.microsoft.com/v1.0/teams/$teamId/channels/$(Get-GraphPathValue $channelId)/members"
-                            Invoke-MembershipGraphRequest -Method POST -Uri $memberUri -Body $memberBody -Trace $membershipTrace | Out-Null
-                            $channelMemberIds[$userId] = $true
-                            $result.status = 'Added'
-                            $result.detail = if ($channelRole -eq 'owner') { 'Added as channel owner.' } else { 'Added as channel member.' }
-                        }
-                        catch {
+                            if ($teamErrors.ContainsKey($userId)) { throw "Không xử lý kênh con do bước Team cha thất bại: $($teamErrors[$userId])" }
+                            if ($readError) { throw $readError }
+                            $result.detail = Invoke-ReaddMembership -UserId $userId -Role ([string]$assignment.role) -MembersById $membersById -MembersUri $membersUri -Trace $membershipTrace
+                        } catch {
                             $result.status = 'Error'
                             $result.detail = Get-GraphErrorText -ErrorRecord $_
                         }
                         $results.Add($result)
                     }
                 }
-
-                Send-JsonResponse -Context $context -Value @{ flow = 'privateChannels'; results = $results.ToArray(); trace = $membershipTrace.ToArray(); events = $membershipEvents.ToArray() }
+                Send-JsonResponse -Context $context -Value @{ results = $results.ToArray(); trace = $membershipTrace.ToArray(); events = $membershipEvents.ToArray() }
                 continue
             }
 

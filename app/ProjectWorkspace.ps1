@@ -201,6 +201,7 @@ function Step-ProjectCreation {
                         $root = Invoke-MembershipGraphRequest -Method GET -Uri "$base/channels/$(Get-GraphPathValue $action.channelId)/filesFolder" -Trace $Job.trace
                         if (-not $root.id -or -not $root.parentReference.driveId) { throw 'Kho tệp của kênh mới chưa sẵn sàng.' }
                     } catch {
+                        if (($_.Exception.Message + ' ' + $_.ErrorDetails.Message) -match 'Failed to get license information for the user') { throw }
                         $action.attempts++
                         if ($action.attempts -ge 10) { throw }
                         $Job.queue.Insert(0, $action); $Job.folderRetryAt = [DateTimeOffset]::UtcNow.AddSeconds(31)

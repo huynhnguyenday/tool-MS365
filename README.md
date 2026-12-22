@@ -32,7 +32,7 @@ Quản trị viên cần chấp thuận các quyền delegated:
 
 ## Cập nhật
 
-Mỗi lần mở shortcut hoặc launcher, ứng dụng kiểm tra commit mới nhất trên GitHub `main` và tự cập nhật, kể cả khi số phiên bản không đổi. Lần đầu sau khi nâng cấp sẽ đồng bộ một lần để ghi nhận commit đã cài. Nếu mất mạng, ứng dụng báo lỗi và mở bản hiện có. Nếu cổng đang có server chạy, hãy đóng server cũ rồi mở lại shortcut để cập nhật an toàn. Có thể kiểm tra thủ công qua **Phiên bản** trong menu → kiểm tra → xác nhận. Chương trình tải từ GitHub `main`, sao lưu vào `.update-backup/` và khởi động lại. Xem [lịch sử thay đổi](CHANGELOG.md).
+Nếu API GitHub bị giới hạn lượt gọi, trình cập nhật tự kiểm tra commit qua giao thức Git công khai, không cần cài Git hay nhập token. Mỗi lần mở shortcut hoặc launcher, ứng dụng kiểm tra commit mới nhất trên GitHub `main` và tự cập nhật, kể cả khi số phiên bản không đổi. Lần đầu sau khi nâng cấp sẽ đồng bộ một lần để ghi nhận commit đã cài. Nếu mất mạng, ứng dụng báo lỗi và mở bản hiện có. Nếu cổng đang được sử dụng, launcher tự dừng tiến trình giữ cổng, chờ giải phóng cổng rồi cập nhật và mở lại ứng dụng. Việc mở lại sẽ ngắt phiên đang chạy trên cổng đó. Có thể kiểm tra thủ công qua **Phiên bản** trong menu → kiểm tra → xác nhận. Chương trình tải từ GitHub `main`, sao lưu vào `.update-backup/` và khởi động lại. Xem [lịch sử thay đổi](CHANGELOG.md).
 
 Thủ công: `powershell.exe -File .\Update-TeamsChannelManager.ps1 -CheckOnly`; thay `-CheckOnly` bằng `-Apply -Restart` để cài. CSV và `.local/` không bị ghi đè. Khi chuyển cấu trúc, file chương trình cũ được sao lưu rồi dọn; icon gốc được giữ cho shortcut cũ.
 

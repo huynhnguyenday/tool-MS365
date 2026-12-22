@@ -2,6 +2,19 @@
 
 Ghi các thay đổi đáng chú ý của từng phiên bản, mới nhất ở trên. Phiên bản chương trình nằm trong `VERSION`; máy đã cài đặt chỉ phát hiện cập nhật sau khi phiên bản mới có trên GitHub `main`.
 
+## 1.4.1 — 2026-12-22
+
+- Dùng đường dự phòng đọc commit qua giao thức Git khi API GitHub không khả dụng hoặc bị giới hạn lượt gọi; không cần cài Git hay nhập token.
+- Kết nối lại Microsoft Graph bằng phiên riêng của tiến trình và kiểm tra đủ quyền trước khi thao tác.
+- Giảm truy vấn lặp trong một lượt thêm thành viên, cập nhật tiến độ theo kết quả và khôi phục quyền cũ nếu thêm lại thất bại.
+- Cho phép tạo dự án khác với cấu hình vừa dùng; báo rõ lỗi giấy phép Microsoft 365 và dừng thử lại khi lỗi không thể tự phục hồi.
+
+- Khôi phục channel tải quyền thực tế của nhân viên, mặc định giữ quyền từng kênh và Team cha; server giữ Owner ngay cả khi nhận nhầm Member từ giao diện nếu không có yêu cầu đổi quyền rõ ràng.
+
+- Sửa nhận diện cổng do HTTP.sys đứng tên PID 4: tìm đúng PowerShell chạy tool theo đường dẫn và cổng, dừng server đó rồi kiểm tra lại URL của ứng dụng; không dừng tiến trình System.
+
+- Launcher tự dừng tiến trình đang giữ cổng đã chọn, chờ cổng được giải phóng rồi tiếp tục cập nhật và mở ứng dụng; không còn dừng tại cảnh báo cổng bận.
+
 ## 1.4.0 — 2026-12-04
 
 - Mỗi lần mở shortcut/launcher đều kiểm tra GitHub và tự cập nhật theo commit mới nhất, kể cả khi số phiên bản không đổi; tải gói cố định theo commit đã kiểm tra.

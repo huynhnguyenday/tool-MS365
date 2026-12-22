@@ -408,6 +408,7 @@
           restoreMode: false,
           restoreTeamIds: new Set(),
           restoreRolesByTeam: new Map(),
+          restoreOriginalRoles: new Map(),
           confirming: false,
           existingMembers: new Map(),
           memberPickerKey: "",
@@ -749,8 +750,8 @@
             );
           list.querySelectorAll("[data-team-check]").forEach((input) =>
             input.addEventListener("change", () => {
-              toggleTeam(input.dataset.teamCheck, input.checked);
-              if (input.checked) chooseTeam(input.dataset.teamCheck, false);
+              if (input.checked) chooseTeam(input.dataset.teamCheck, true);
+              else toggleTeam(input.dataset.teamCheck, false);
             }),
           );
         }
@@ -761,6 +762,7 @@
           const lookupTimeout = setTimeout(() => controller.abort(), 60000);
           state.restoreTeamIds.clear(); state.roles.clear(); state.expandedChannels.clear();
           state.restoreRolesByTeam.clear();
+          state.restoreOriginalRoles.clear();
           state.users.clear(); state.users.set(user.id, { ...user, role: "member" });
           state.selectedTeams.clear(); state.selectedChannels.clear(); state.channelsByTeam.clear();
           state.activeTeamId = ""; state.memberPickerStatus = "loading";
@@ -786,6 +788,13 @@
               const channelsData = await api(`/api/teams/${encodeURIComponent(teamId)}/channels`, { signal: controller.signal });
               if (!state.restoreMode || !state.connected || request !== state.memberPickerRequest || !state.users.has(user.id)) return;
               const channels = channelsData.channels || [];
+              const privateChannels = channels.filter((channel) => channel.membershipType === "private");
+              const memberData = await Promise.all([null, ...privateChannels].map((channel) => api(`/api/membership-users?teamId=${encodeURIComponent(teamId)}${channel ? `&channelId=${encodeURIComponent(channel.id)}` : ""}`, { signal: controller.signal })));
+              if (!state.restoreMode || request !== state.memberPickerRequest || !state.users.has(user.id)) return;
+              const teamRole = (memberData[0].users || []).find((item) => item.id === user.id)?.role || "member";
+              const rememberRole = (key, role) => { state.roles.set(key, role); state.restoreOriginalRoles.set(key, role); };
+              rememberRole(teamRoleKey(teamId, user.id), teamRole);
+              privateChannels.forEach((channel, index) => rememberRole(channelRoleKey(teamId, channel.id, user.id), (memberData[index + 1].users || []).find((item) => item.id === user.id)?.role || teamRole));
               state.channelsByTeam.set(teamId, channels);
               channels.filter((channel) => channel.membershipType === "private").forEach((channel) => state.selectedChannels.add(channelKey(teamId, channel.id)));
               renderTeams(); updateSummary();
@@ -929,6 +938,15 @@
         }
 
         async function chooseTeam(teamId, selectTeam = true) {
+          const selectChildren = selectTeam && !state.selectedTeams.has(teamId) && state.operation === "add" && !state.restoreMode;
+          const selectLoadedChildren = () => {
+            if (!selectChildren || !state.selectedTeams.has(teamId)) return;
+            for (const channel of state.channelsByTeam.get(teamId) || []) {
+              if (String(channel.membershipType).toLowerCase() === "private")
+                state.selectedChannels.add(channelKey(teamId, channel.id));
+            }
+            updateSummary();
+          };
           const channelRequest = state.channelRequest = (state.channelRequest || 0) + 1;
           state.activeTeamId = teamId;
           if (selectTeam) {
@@ -944,6 +962,7 @@
           byId("userSearch").disabled = false;
           setNotice("teamNotice", "");
           if (state.channelsByTeam.has(teamId)) {
+            selectLoadedChildren();
             byId("channelFilter").disabled = false;
             renderChannels();
             return;
@@ -953,6 +972,7 @@
               `/api/teams/${encodeURIComponent(teamId)}/channels`,
             );
             state.channelsByTeam.set(teamId, data.channels || []);
+            selectLoadedChildren();
             if (channelRequest !== state.channelRequest || state.activeTeamId !== teamId) return;
             byId("channelFilter").disabled = false;
             if (!(data.channels || []).length) {
@@ -1002,7 +1022,8 @@
         function updateSummary() {
           if (state.restoreMode || state.operation === "add") {
             for (const teamId of state.selectedTeams) {
-              const inheritedRole = state.restoreMode ? state.restoreRolesByTeam.get(teamId) || "member" : state.roles.get(`add-team|${teamId}`) || "member";
+              if (state.restoreMode && !state.restoreRolesByTeam.has(teamId)) continue;
+              const inheritedRole = state.restoreMode ? state.restoreRolesByTeam.get(teamId) : state.roles.get(`add-team|${teamId}`) || "member";
               for (const user of state.users.values()) state.roles.set(teamRoleKey(teamId, user.id), inheritedRole);
               for (const channel of state.channelsByTeam.get(teamId) || []) {
                 if (!state.selectedChannels.has(channelKey(teamId, channel.id))) continue;
@@ -1018,7 +1039,7 @@
             update: "Chọn quyền mới cho từng người đã là thành viên. Không tự thêm người chưa có.",
             remove: "Có chọn private channel: chỉ gỡ khỏi kênh. Không chọn kênh: gỡ khỏi Team và mất quyền truy cập các kênh thuộc Team.",
           }[state.operation];
-          if (state.restoreMode) byId("summaryHelp").textContent = "Quyền đã chọn áp dụng cho Team cha và các private channel đã tích: thiếu thì thêm, khác quyền thì cập nhật.";
+          if (state.restoreMode) byId("summaryHelp").textContent = "Giữ quyền hiện có của từng channel. Kênh chưa có nhân viên dùng quyền tại Team cha. Chỉ đổi quyền khi chủ động chọn Member/Owner.";
           byId("addButtonLabel").textContent = state.busy ? "Đang xử lý…" : state.restoreMode ? "Khôi phục channel" : operationLabels[state.operation];
           byId("addButtonIcon").className = state.busy ? "fa-solid fa-spinner fa-spin" : `fa-solid ${{ add: "fa-user-plus", update: "fa-user-pen", remove: "fa-user-minus" }[state.operation]}`;
           byId("addButton").classList.toggle("danger", state.operation === "remove");
@@ -1056,8 +1077,8 @@
               if (!teamUsers.length) return "";
               const teamGroupKey = `team-group|${team.id}`;
               const teamOpen = state.expandedChannels.has(teamGroupKey);
-              const inheritedRole = state.restoreMode ? state.restoreRolesByTeam.get(team.id) || "member" : state.roles.get(`add-team|${team.id}`) || "member";
-              const restoreTeamHead = state.restoreMode || state.operation === "add" ? `<div class="assignment-team-head restore-team-head"><button class="restore-team-toggle" type="button" data-toggle-team-group="${escapeText(teamGroupKey)}" aria-expanded="${teamOpen}"><span>${escapeText(team.displayName)}</span><span class="count">${channels.length ? `${channels.length} mục · ${teamUsers.length} người` : "Đã chọn"} <i class="fa-solid ${teamOpen ? "fa-chevron-up" : "fa-chevron-down"}" aria-hidden="true"></i></span></button><select class="role-select" ${state.restoreMode ? "data-restore-team-role" : "data-add-team-role"}="${escapeText(team.id)}" aria-label="Quyền cho các channel của ${escapeText(team.displayName)}" ${state.busy || state.confirming ? "disabled" : ""}><option value="member" ${inheritedRole === "member" ? "selected" : ""}>Member</option><option value="owner" ${inheritedRole === "owner" ? "selected" : ""}>Owner</option></select></div>` : "";
+              const inheritedRole = state.restoreMode ? state.restoreRolesByTeam.get(team.id) || "" : state.roles.get(`add-team|${team.id}`) || "member";
+              const restoreTeamHead = state.restoreMode || state.operation === "add" ? `<div class="assignment-team-head restore-team-head"><button class="restore-team-toggle" type="button" data-toggle-team-group="${escapeText(teamGroupKey)}" aria-expanded="${teamOpen}"><span>${escapeText(team.displayName)}</span><span class="count">${channels.length ? `${channels.length} mục · ${teamUsers.length} người` : "Đã chọn"} <i class="fa-solid ${teamOpen ? "fa-chevron-up" : "fa-chevron-down"}" aria-hidden="true"></i></span></button><select class="role-select" ${state.restoreMode ? "data-restore-team-role" : "data-add-team-role"}="${escapeText(team.id)}" aria-label="Quyền cho các channel của ${escapeText(team.displayName)}" ${state.busy || state.confirming ? "disabled" : ""}>${state.restoreMode ? '<option value="" ' + (inheritedRole === "" ? "selected" : "") + '>Giữ quyền hiện có</option>' : ""}<option value="member" ${inheritedRole === "member" ? "selected" : ""}>Member</option><option value="owner" ${inheritedRole === "owner" ? "selected" : ""}>Owner</option></select></div>` : "";
               if (state.restoreMode && !channels.length) return `<section class="assignment-team">${restoreTeamHead}</section>`;
               const channelEntries = channels.length
                 ? channels.map((channel) => ({ channel, isTeamLevel: false }))
@@ -1115,7 +1136,14 @@
           }));
           table.querySelectorAll("[data-restore-team-role]").forEach((select) => select.addEventListener("change", () => {
             if (state.busy || state.confirming) return;
-            state.restoreRolesByTeam.set(select.dataset.restoreTeamRole, select.value === "owner" ? "owner" : "member");
+            const teamId = select.dataset.restoreTeamRole;
+            if (select.value) state.restoreRolesByTeam.set(teamId, select.value === "owner" ? "owner" : "member");
+            else {
+              state.restoreRolesByTeam.delete(teamId);
+              for (const [key, role] of state.restoreOriginalRoles) {
+                if (key.startsWith(`team|${teamId}|`) || key.startsWith(`channel|${teamId}|`)) state.roles.set(key, role);
+              }
+            }
             updateSummary();
           }));
           table.querySelectorAll("[data-toggle-team-group]").forEach((button) =>
@@ -2248,10 +2276,10 @@
                       : "Member",
                 })),
           );
-          const shouldProceed = await askInAppModal({
+          const shouldProceed = (operation === "add" && !state.restoreMode) || await askInAppModal({
             title: state.restoreMode ? "Xác nhận khôi phục channel" : { add: "Xác nhận thêm thành viên", update: "Xác nhận cập nhật quyền", remove: "Xác nhận gỡ thành viên" }[operation],
             description: `${operations.length} team · ${selectedUsers.length} người · ${confirmationItems.length} phân công`,
-            warning: state.restoreMode ? "Áp dụng quyền đã chọn cho Team cha và các private channel đã tích. Chưa có thành viên sẽ thêm mới; đã có nhưng khác quyền sẽ cập nhật. Không thể hạ quyền Owner cuối cùng." : {
+            warning: state.restoreMode ? "Mặc định giữ quyền hiện có của Team và từng channel. Chỉ đổi quyền chung khi bạn chủ động chọn Member/Owner. Không thể hạ quyền Owner cuối cùng." : {
               add: "Team không chọn private channel sẽ chạy luồng Team/Standard. Team có private channel sẽ kiểm tra thành viên Team cha trước khi thêm vào kênh riêng.",
               update: "Chỉ đổi quyền tại phạm vi được liệt kê. Người chưa là thành viên sẽ báo lỗi, không tự động được thêm. Không thể hạ quyền Owner cuối cùng.",
               remove: "Không chọn kênh trong Team: gỡ khỏi Team, ảnh hưởng quyền truy cập Team và các kênh thuộc Team. Có chọn private channel: chỉ gỡ khỏi các kênh đã chọn, giữ thành viên Team cha. Không thể gỡ Owner cuối cùng. Đóng báo cáo không hoàn tác thao tác.",
@@ -2264,6 +2292,7 @@
           if (!shouldProceed) return;
 
           setBusy(true);
+          const operationId = crypto.randomUUID();
           const allResults = [];
           let completedChannels = 0,
             completedTeams = 0;
@@ -2272,7 +2301,7 @@
             0,
           );
           const totalUnits = operations.reduce(
-            (sum, op) => sum + (op.channels.length || 1),
+            (sum, op) => sum + [...op.scopeUsers.values()].reduce((count, users) => count + users.length, 0),
             0,
           );
           let completedUnits = 0;
@@ -2281,7 +2310,7 @@
             byId("progressBar").max = totalUnits;
             byId("progressBar").value = completedUnits;
             byId("progressLabel").textContent =
-              "Đã xử lý " +
+              `Đã xử lý ${completedUnits}/${totalUnits} phân công · ` +
               (totalChannels
                 ? completedChannels + "/" + totalChannels + " kênh · "
                 : "") +
@@ -2298,6 +2327,7 @@
             for (const { team, channels, scopeUsers } of operations) {
               const teamUsers = [...new Map([...scopeUsers.values()].flat().map((user) => [user.id, user])).values()];
               const base = {
+                operationId,
                 operation,
                 confirmed: true,
                 teamId: team.id,
@@ -2322,50 +2352,16 @@
                     })),
                 addMissingToTeam: false,
                 restoreChannels: state.restoreMode,
+                restoreTeamRole: state.restoreMode ? state.restoreRolesByTeam.get(team.id) || null : null,
               };
-              const units = channels.length ? channels : [null];
+              const batchAdd = false;
+              const units = batchAdd ? [null] : channels.length ? channels : [null];
               progress("Đang kiểm tra: " + team.displayName);
               try {
-                const checked = await requestMembers({
+                await requestMembers({
                   ...base,
                   validateOnly: true,
                 });
-                if (operation === "add" && checked.needsTeamConfirmation) {
-                  progress(
-                    "Chờ xác nhận thêm thành viên vào " + team.displayName,
-                  );
-                  const accepted = await askInAppModal({
-                    title: "Thêm người vào " + team.displayName + "?",
-                    description:
-                      checked.missingUsers.length +
-                      " người chưa thuộc Team cha.",
-                    warning:
-                      "Đồng ý sẽ thêm các tài khoản này vào Team cha với quyền Member trước khi thêm vào private channel.",
-                    listLabel: "Người dùng cần thêm",
-                    items: checked.missingUsers.map((user) => ({
-                      title:
-                        user.displayName || user.userPrincipalName || user.id,
-                      subtitle: user.userPrincipalName || user.email || "",
-                    })),
-                    acceptText: "Thêm và tiếp tục",
-                    cancelText: "Bỏ qua Team này",
-                  });
-                  if (!accepted) {
-                    units.forEach((channel) =>
-                      allResults.push({
-                        channel:
-                          team.displayName +
-                          (channel ? " / " + channel.displayName : ""),
-                        user: "—",
-                        status: "Skipped",
-                        detail:
-                          "Đã bỏ qua theo lựa chọn của bạn; chưa xử lý mục này.",
-                      }),
-                    );
-                    continue;
-                  }
-                  base.addMissingToTeam = true;
-                }
                 for (const channel of units) {
                   progress(
                     "Đang xử lý: " +
@@ -2374,7 +2370,7 @@
                         ? " → " + channel.displayName
                         : " → Thành viên Team"),
                   );
-                  for (const selectedUser of scopeUsers.get(channel?.id || "")) {
+                  for (const selectedUser of (batchAdd ? teamUsers : scopeUsers.get(channel?.id || ""))) {
                     const role = channel
                       ? selectedRoles.get(channelRoleKey(team.id, channel.id, selectedUser.id)) || "member"
                       : selectedRoles.get(teamRoleKey(team.id, selectedUser.id)) || "member";
@@ -2384,9 +2380,10 @@
                         ...base,
                         addMissingToTeam: state.restoreMode ? false : base.addMissingToTeam,
                         restoreChannels: state.restoreMode,
+                restoreTeamRole: state.restoreMode ? state.restoreRolesByTeam.get(team.id) || null : null,
                         users: [{ ...selectedUser }],
-                        assignments: channel ? base.assignments.filter((item) => item.channelId === channel.id && item.userId === selectedUser.id) : [],
-                        teamAssignments: channel ? [] : base.teamAssignments.filter((item) => item.userId === selectedUser.id),
+                        assignments: batchAdd ? base.assignments.filter((item) => item.userId === selectedUser.id) : channel ? base.assignments.filter((item) => item.channelId === channel.id && item.userId === selectedUser.id) : [],
+                        teamAssignments: (batchAdd || channel) ? [] : base.teamAssignments.filter((item) => item.userId === selectedUser.id),
                       };
                       const data = await requestMembers(body);
                       for (const item of data.events || []) {
@@ -2394,15 +2391,11 @@
                         allResults.push(result);
                         notifyMemberResult(result);
                       }
-                      if (data.needsTeamConfirmation)
-                        throw new Error(
-                          "Thành viên Team cha đã thay đổi. Hãy kiểm tra và xác nhận lại trước khi thêm.",
-                        );
                       for (const item of data.results || []) {
                         const result = {
                           ...item,
                           channel: team.displayName + " / " + item.channel,
-                          role: operation === "remove" ? null : role,
+                          role: operation === "remove" ? null : item.role || role,
                           trace: data.trace || [],
                         };
                         allResults.push(result);
@@ -2426,10 +2419,13 @@
                       };
                       allResults.push(result);
                       notifyMemberResult(result);
+                    } finally {
+                      completedUnits++;
+                      progress("Đã nhận kết quả phân công.");
                     }
                   }
-                  completedUnits++;
-                  if (channel) completedChannels++;
+                  if (batchAdd) completedChannels += channels.length;
+                  else if (channel) completedChannels++;
                   progress("Đã nhận kết quả từ server.");
                 }
               } catch (error) {
